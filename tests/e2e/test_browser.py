@@ -46,7 +46,7 @@ def test_mobile_screenshot_to_approved_alert():
         screenshot.get_by_label("Chọn ảnh PNG hoặc JPEG").set_input_files(screenshot_fixture())
         with user.expect_request("**/v1/analyze/stream") as analysis_request:
             screenshot.get_by_role("button", name="Kiểm tra ngay", exact=True).click()
-        assert analysis_request.value.post_data_json["qwen_vision"] is True
+        assert not analysis_request.value.post_data_json.get("qwen_vision")
         playwright.expect(user).to_have_url(WEB + "/website")
         playwright.expect(user.get_by_role("heading", name="Nguy cơ cao")).to_be_visible(timeout=20000)
         assert user.evaluate("document.documentElement.scrollWidth === innerWidth")
@@ -146,6 +146,35 @@ def test_brand_ops_demo_publishes_and_revokes_exact_qr_warning():
         check.click()
         playwright.expect(user.get_by_role("heading", name="QR liên kết")).to_be_visible()
         playwright.expect(warning).to_have_count(0)
+        browser.close()
+
+
+def test_call_simulation_and_metadata_results():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(WEB + "/cuoc-goi", wait_until="networkidle")
+        page.get_by_label("Chọn tình huống").select_option("gift")
+        page.get_by_role("button", name="Bắt đầu mô phỏng").click()
+        playwright.expect(page.get_by_text("Có dấu hiệu rủi ro cao", exact=True)).to_have_count(0)
+        page.get_by_role("button", name="Tiếp tục nghe").click()
+        playwright.expect(page.get_by_text("Có dấu hiệu rủi ro cao", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Dừng và xác minh").click()
+        playwright.expect(page.get_by_text("Bạn đã chọn dừng để kiểm chứng.", exact=False)).to_be_visible()
+        page.get_by_role("button", name="Nghe qua micro").click()
+        playwright.expect(page.get_by_role("button", name="Bật micro và kiểm tra")).to_be_disabled()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+
+        metadata = page.locator("#sieu-du-lieu")
+        metadata.get_by_label("Nguồn dữ liệu").select_option("email")
+        metadata.get_by_label("Header email").fill(
+            "From: user@example.org\nReply-To: other@example.com\nAuthentication-Results: mx; dkim=fail"
+        )
+        metadata.get_by_role("button", name="Kiểm tra siêu dữ liệu").click()
+        playwright.expect(metadata.get_by_text("Khác miền với From", exact=True)).to_be_visible()
+        playwright.expect(metadata.get_by_text("Chưa xác minh", exact=True)).to_have_count(3)
+        assert "other@" not in metadata.locator(".metadata-rows").inner_text()
         browser.close()
 
 
@@ -266,6 +295,113 @@ def test_home_submits_text_and_website_checks_after_navigation(tab, label, entry
         assert request.value.post_data_json[request_key] == entry
         playwright.expect(page.get_by_role("region", name="Kết quả phân tích")).to_be_visible(timeout=45000)
         playwright.expect(page.locator(".home-checker")).to_have_count(0)
+        browser.close()
+
+
+def test_sms_with_url_keeps_message_result():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        page = browser.new_page()
+        page.goto(WEB + "/website#kiem-tra-text", wait_until="networkidle")
+        panel = page.get_by_role("tabpanel", name="Tin nhắn")
+        panel.get_by_label("Tin nhắn cần kiểm tra").fill(
+            "Xác thực NGAY để không bị TẠM NGỪNG dịch vụ data! Truy cập https://viettel.vn/xacthucTB hoặc vào app My Viettel."
+        )
+        panel.get_by_role("button", name="Kiểm tra ngay", exact=True).click()
+        result = page.get_by_role("region", name="Kết quả phân tích")
+        playwright.expect(result.get_by_role("heading", name="Cần xác minh", exact=True)).to_be_visible()
+        playwright.expect(result.get_by_text("Khớp danh mục tên miền chính thức của Viettel.", exact=True)).to_be_visible()
+        playwright.expect(result.get_by_text("Khi tự mở ứng dụng chính thức của nhà mạng", exact=False)).to_be_visible()
+        playwright.expect(page.get_by_role("heading", name="Hình ảnh website")).to_have_count(0)
+        browser.close()
+
+
+def test_message_playbook_lookup_and_anonymous_report_controls():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(WEB + "/website#kiem-tra-text", wait_until="networkidle")
+        panel = page.get_by_role("tabpanel", name="Tin nhắn")
+        message = panel.get_by_label("Tin nhắn cần kiểm tra")
+        submit = panel.get_by_role("button", name="Kiểm tra ngay", exact=True)
+        message.fill("VPBank thông báo: thẻ của quý khách vừa phát sinh giao dịch [MONEY] lúc [TIME]. "
+                     "Nếu không phải quý khách, gọi ngay [NUMBER] để khóa thẻ.")
+        submit.click()
+        result = page.get_by_role("region", name="Kết quả phân tích")
+        playwright.expect(result.get_by_role("heading", name="Cần xác minh", exact=True)).to_be_visible()
+        playwright.expect(result.get_by_role("heading", name="Việc cần làm ngay")).to_be_visible()
+        playwright.expect(result.get_by_role("heading", name="Đang ở bước 2/3 theo dấu hiệu hiện có")).to_be_visible()
+        playwright.expect(result.get_by_role("heading", name="Có thể xảy ra tiếp theo")).to_be_visible()
+        playwright.expect(result.get_by_label("Tên tổ chức hoặc chi nhánh cần tìm")).to_have_value("VPBank")
+        playwright.expect(result.get_by_role("link", name="Mở Google Maps")).to_have_attribute(
+            "href", "https://www.google.com/maps/search/?api=1&query=VPBank"
+        )
+        playwright.expect(result.get_by_role("button", name="Gửi báo cáo ẩn danh")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+
+        message.fill("Tài khoản tạm giữ. Chuyển ngay vào tài khoản để xác minh. Không được nói với ai.")
+        submit.click()
+        playwright.expect(result.get_by_role("heading", name="Đang ở bước 3/3 theo dấu hiệu hiện có")).to_be_visible()
+        page.route("**/v1/reports/anonymous", lambda route: route.fulfill(status=201, json={"campaign_id": "preview"}))
+        with page.expect_request("**/v1/reports/anonymous") as request:
+            result.get_by_role("button", name="Gửi báo cáo ẩn danh").click()
+        assert request.value.post_data_json["consent"] is True
+        playwright.expect(result.get_by_role("status")).to_have_text("Đã gửi báo cáo ẩn danh để chuyên viên xem xét.")
+        playwright.expect(result.get_by_role("button", name="Hỏi người thân")).to_be_visible()
+        browser.close()
+
+
+def test_order_task_result_explains_risk_on_mobile():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        page.goto(WEB + "/website#kiem-tra-text", wait_until="networkidle")
+        panel = page.get_by_role("tabpanel", name="Tin nhắn")
+        panel.get_by_label("Tin nhắn cần kiểm tra").fill(
+            "Tuyển cộng tác viên xử lý đơn hàng Shopee/Lazada hưởng hoa hồng 20-30%/ngày. "
+            "Chỉ cần thao tác bấm thích sản phẩm và chuyển khoản ứng vốn từ 200k. "
+            "Rút tiền gốc và lãi sau 5 phút."
+        )
+        panel.get_by_role("button", name="Kiểm tra ngay", exact=True).click()
+        result = page.get_by_role("region", name="Kết quả phân tích")
+        playwright.expect(result.get_by_role("heading", name="Nguy cơ cao", exact=True)).to_be_visible()
+        playwright.expect(result.get_by_role("heading", name="Phân tích chi tiết thủ đoạn")).to_be_visible()
+        playwright.expect(result.get_by_role("progressbar")).to_have_attribute("value", "3")
+        playwright.expect(result.get_by_role("progressbar")).to_have_attribute("max", "5")
+        playwright.expect(result.locator(".result-flags blockquote")).to_have_count(3)
+        playwright.expect(result.locator(".result-questions li")).to_have_count(3)
+        playwright.expect(result.locator(".result-followups li")).to_have_count(3)
+        playwright.expect(result.get_by_role("link", name="Gọi 156 để phản ánh cuộc gọi")).to_have_attribute("href", "tel:156")
+        playwright.expect(result.get_by_role("button", name="Gửi báo cáo ẩn danh")).to_be_visible()
+        playwright.expect(result.get_by_role("button", name="Hỏi người thân")).to_be_visible()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+        browser.close()
+
+
+def test_masked_promotion_sms_shows_specific_verification():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as runner:
+        browser = runner.chromium.launch()
+        page = browser.new_page()
+        page.goto(WEB + "/website#kiem-tra-text", wait_until="networkidle")
+        panel = page.get_by_role("tabpanel", name="Tin nhắn")
+        panel.get_by_label("Tin nhắn cần kiểm tra").fill(
+            "FPT Shop SALE lớn: giảm tới 50% toàn bộ sản phẩm, freeship toàn quốc. Soạn DK gửi 8x28 để nhận mã giảm giá."
+        )
+        panel.get_by_role("button", name="Kiểm tra ngay", exact=True).click()
+        result = page.get_by_role("region", name="Kết quả phân tích")
+        playwright.expect(result.get_by_role("heading", name="Cần xác minh", exact=True)).to_be_visible()
+        playwright.expect(result.get_by_role("heading", name="Khuyến mãi yêu cầu gửi SMS")).to_be_visible()
+        playwright.expect(result.get_by_label("Điểm tín hiệu rủi ro 0 trên 100")).to_be_visible()
+        playwright.expect(result.get_by_text("Đầu số chưa đầy đủ", exact=False)).to_be_visible()
+        playwright.expect(result.get_by_text("“Soạn DK gửi 8x28”", exact=True)).to_be_visible()
+        playwright.expect(result.get_by_role("link", name="Website chính thức của FPT Shop")).to_have_attribute(
+            "href", "https://fptshop.com.vn"
+        )
+        playwright.expect(result.get_by_role("progressbar")).to_have_count(0)
         browser.close()
 
 

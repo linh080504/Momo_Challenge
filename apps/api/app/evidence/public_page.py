@@ -401,7 +401,8 @@ def _read_public_page(url, *, capture):
         if parsed is None:
             return {"status": "unavailable"}, None
         facts, findings, title = parsed
-        result = {"status": "read", "findings": findings, "title": title}
+        result = {"status": "read", "findings": findings, "title": title,
+                  "connection": {"dns": "resolved", "tls": "verified" if urlsplit(origin).scheme == "https" else "http"}}
         facts["observed_host"] = urlsplit(origin).hostname
         if title:
             facts["public_title"] = title

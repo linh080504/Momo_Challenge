@@ -32,7 +32,11 @@ OFFICIAL = {
     "dichvucong.gov.vn": "Cổng DVC quốc gia", "bocongan.gov.vn": "Bộ Công an", "vss.gov.vn": "BHXH VN",
     "evn.com.vn": "EVN", "shopee.vn": "Shopee", "tiki.vn": "Tiki", "lazada.vn": "Lazada",
     "tinnhiemmang.vn": "NCSC", "chongluadao.vn": "Chống Lừa Đảo",
-    "kaspersky.com.vn": "Kaspersky",
+    "kaspersky.com.vn": "Kaspersky", "viettel.vn": "Viettel", "viettelmoney.vn": "Viettel Money",
+}
+# Exact hosts published by a brand for a specific service.
+PUBLISHED_HOSTS = {
+    "km.vtmoney.vn": ("Viettel Money", "https://viettelmoney.vn/daovang2023/"),
 }
 BRAND_TOKENS = {
     "vietcombank": "vietcombank.com.vn", "vcb": "vietcombank.com.vn", "vietinbank": "vietinbank.vn",
@@ -117,7 +121,9 @@ def check(url: str, use_rdap: bool = False) -> dict:
     label = reg.split(".")[0]
     tld = host.rsplit(".", 1)[-1] if "." in host else ""
 
-    if reg in OFFICIAL or host.endswith(".gov.vn"):  # .gov.vn chỉ cấp cho cơ quan nhà nước (DECISIONS 2026-11-26)
+    if host in PUBLISHED_HOSTS:
+        add("official", -40, f"Tên miền được {PUBLISHED_HOSTS[host][0]} công bố.")
+    elif reg in OFFICIAL or host.endswith(".gov.vn"):  # .gov.vn chỉ cấp cho cơ quan nhà nước (DECISIONS 2026-11-26)
         add("official", -40, f"Khớp tên miền chính thức của {OFFICIAL.get(reg, 'cơ quan nhà nước (.gov.vn)')}")
     else:
         if "@" in u.netloc:

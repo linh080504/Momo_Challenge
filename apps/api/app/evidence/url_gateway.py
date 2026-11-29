@@ -77,11 +77,15 @@ def inspect_url(value):
     result["score"] = max(0, min(100, sum(item["points"] for item in signals if item["points"] > 0)))
     result["level"] = "high" if result["score"] >= 45 else "medium" if result["score"] >= 20 else "low"
     result["lookup_allowed"] = address is None and is_public_domain(host)
-    result["official_brand"] = domain_check.OFFICIAL.get(host.removeprefix("www."))
+    homepage_brand = domain_check.OFFICIAL.get(host.removeprefix("www."))
+    published = domain_check.PUBLISHED_HOSTS.get(host)
+    result["official_brand"] = published[0] if published else homepage_brand
+    if published:
+        result["brand_source_url"] = published[1]
     # The allowlist verifies a known origin. Limit the low-risk route to its homepage.
     result["official_homepage"] = (
         result["lookup_allowed"] and parts.scheme == "https" and result["score"] == 0
-        and result["official_brand"] is not None
+        and homepage_brand is not None
         and parts.path in {"", "/"} and not parts.query and not parts.fragment
     )
     return result
@@ -92,4 +96,5 @@ def checked_destination(domain):
     return {"host": host, "level": domain["level"],
             "signals": [re.sub(r"\d{6,}", "••••", item["detail"]) for item in domain["signals"]],
             "domain_age_days": domain["domain_age_days"], "domain_registered_on": domain.get("domain_registered_on"),
-            "official_brand": domain["official_brand"]}
+            "official_brand": domain["official_brand"],
+            **({"brand_source_url": domain["brand_source_url"]} if domain.get("brand_source_url") else {})}

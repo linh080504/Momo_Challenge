@@ -81,7 +81,6 @@ export function AnalyzerForm({ kind = "website", compact = false, initialDraft, 
           input.image_base64 = await receiptInput(file);
         } else if (file) {
           Object.assign(input, await imageInput(file));
-          if (screenshot || website) input.qwen_vision = true;
         }
       }
       let signedIn = currentSession();
@@ -130,7 +129,7 @@ export function AnalyzerForm({ kind = "website", compact = false, initialDraft, 
     <details className="details" open={file ? true : undefined}>
       <summary>Thêm bằng chứng từ ảnh hoặc tab</summary>
       <Upload file={file} onChange={setFile} disabled={busy} />
-      <p className="micro muted">Khi bấm phân tích, ảnh đính kèm được gửi đến QwenCloud để đọc chữ. Hãy che thông tin riêng tư trước khi gửi.</p>
+      <p className="micro muted">PayPause đọc chữ trong ảnh đính kèm để kiểm tra nội dung.</p>
       <LiveTab disabled={busy} onCapture={setFile} />
     </details>
     <details className="details">
@@ -184,11 +183,13 @@ export function AnalyzerForm({ kind = "website", compact = false, initialDraft, 
           </>}
           {!compact && websiteEvidence}
           {error && !result && <p role="alert" className="error">{error}</p>}
-          {screenshot && <p id={headingId + "-qwen"} className="micro muted">
-            Khi bấm kiểm tra, ảnh được gửi tới QwenCloud để đọc và phân tích. Hãy che thông tin cá nhân trước khi gửi.
+          {!compact && (kind === "text" || kind === "image" || kind === "audio") &&
+            <p className="micro muted">Khi bật Qwen, PayPause gửi phần chữ đã che thông tin nhận diện được để phân tích.</p>}
+          {screenshot && <p id={headingId + "-ocr"} className="micro muted">
+            PayPause đọc chữ trong ảnh để kiểm tra nội dung.
           </p>}
           <button type="submit" className="button primary check-button"
-            aria-describedby={screenshot ? headingId + "-qwen" : undefined} disabled={busy || !canSubmit}>
+            aria-describedby={screenshot ? headingId + "-ocr" : undefined} disabled={busy || !canSubmit}>
             {busy ? <LoaderCircle size={21} className="spinning" /> : <Search size={21} />}
             {busy ? "Đang kiểm tra…" : website ? "Phân tích website" : "Kiểm tra ngay"}
           </button>
@@ -214,7 +215,7 @@ export function AnalyzerForm({ kind = "website", compact = false, initialDraft, 
         <WebsiteSnapshot picture={capturePicture} host={capture?.host} />
       </section>}
       {result && <div ref={resultElement} className={website ? "website-result-anchor" : undefined}>
-        <Result key={result.analysis_id} result={result} initialSession={session} receipt={receipt} websiteImage={websiteImage}
+        <Result key={result.analysis_id} kind={kind} result={result} initialSession={session} receipt={receipt} websiteImage={websiteImage}
           websiteRefresh={website ? { busy, picture: capturePicture, error, run: reanalyze } : undefined} />
       </div>}
     </div>

@@ -66,7 +66,7 @@ export function TransferChecker() {
       const input = {
         text: text.trim(),
         transfer_intent: intent,
-        ...(file ? { ...await imageInput(file), qwen_vision: true } : { qr_payload: SAMPLE_PAYLOAD }),
+        ...(file ? await imageInput(file) : { qr_payload: SAMPLE_PAYLOAD }),
       };
       const update = ({ message }: { message: string }) => setProgress(message);
       let signedIn = sample ? null : currentSession();
@@ -109,7 +109,7 @@ export function TransferChecker() {
         if (sample) setText("");
         setSample(false);
       }} />
-      <p className="micro muted">Bạn có thể chọn một ảnh chứa cả tin nhắn và mã QR. Ảnh được gửi đến QwenCloud để đọc chữ. Hãy che thông tin riêng tư quanh mã trước khi gửi.</p>
+      <p className="micro muted">Bạn có thể chọn một ảnh chứa cả tin nhắn và mã QR. PayPause đọc chữ trong ảnh để đối chiếu với mã.</p>
       <label>Tin nhắn đi kèm (tùy chọn)
         <textarea rows={3} maxLength={12000} value={text} disabled={busy} readOnly={sample} onChange={event => {
           clearResult();

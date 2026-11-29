@@ -22,6 +22,7 @@ export function WebsiteWorkspace() {
       <h1>Kiểm tra nội dung đáng ngờ</h1>
       <p>Chọn loại nội dung bạn muốn kiểm tra trước khi chuyển tiền.</p>
       <Link href="/truoc-khi-xac-nhan">Đang chờ nhận tiền? Kiểm tra mã QR</Link>
+      <Link href="/cuoc-goi">Mô phỏng cuộc gọi hoặc kiểm tra siêu dữ liệu</Link>
     </div>
     <CheckTabs key={draft ? "submitted" : "ready"} initialDraft={draft} />
   </div>;

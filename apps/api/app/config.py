@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     whisper_model_path: str = ""
     node_command: str = "node"
     dashscope_api_key: SecretStr = SecretStr("")
+    content_models_enabled: bool = True
     safe_browsing_key: str = ""
     virustotal_api_key: SecretStr = SecretStr("")
     urlhaus_feed_path: str = ""

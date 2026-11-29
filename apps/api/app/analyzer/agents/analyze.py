@@ -17,6 +17,7 @@ from ..evidence.blacklist import lookup as community_domain_match
 from ..signals.document import inspect_document
 from ..signals.knowledge import retrieve_guidance
 from ..signals.rules import BENIGN, match_rules
+from ..signals.playbook import analyze_playbook
 from ..providers.fraud_url import FraudURL
 from ..providers.llm import PROMPT_VERSION, RISK, infer, screenshot_excerpts
 from ..providers.ocr import read_document, read_image
@@ -36,7 +37,7 @@ class Analyzer:
         self.signer = signer
         self.limits = limits
         self.safe_browsing = safe_browsing
-        self.fraud_url = FraudURL(settings.fraud_url_model_path) if settings.fraud_url_model_path else None
+        self.fraud_url = FraudURL(settings.fraud_url_model_path) if settings.content_models_enabled and settings.fraud_url_model_path else None
 
     def events(self, request, image):
         start = time.perf_counter()
@@ -45,6 +46,7 @@ class Analyzer:
         document = None
         screenshot_text = None
         image_reader = None
+        use_vision = self.settings.content_models_enabled and request.qwen_vision
         transfer_review = None
         if image is not None:
             inputs.append(request.image_kind)
@@ -53,7 +55,7 @@ class Analyzer:
                 document = inspect_document(image, request.image_mime, recognized, boxes)
             else:
                 recognized = None
-                if request.qwen_vision:
+                if use_vision:
                     yield {"stage": "image_vision", "message": "Qwen4-Max đang đọc ảnh chụp"}
                     recognized = read_screenshot(image, self.settings, self.limits)
                 if recognized:
@@ -61,7 +63,7 @@ class Analyzer:
                 else:
                     try:
                         recognized = read_image(image, self.settings)
-                        image_reader = "local_ocr_fallback" if request.qwen_vision else "local_ocr"
+                        image_reader = "local_ocr_fallback" if use_vision else "local_ocr"
                     except AnalyzerError as exc:
                         if not (request.transfer_intent or request.url and request.website_preview) or exc.status not in (422, 429, 503):
                             raise
@@ -198,7 +200,8 @@ class Analyzer:
                         add("website_content", "Trang có dấu hiệu mời cá cược kèm nạp tiền. Tránh gửi tiền hoặc thông tin cá nhân.", 35)
                     score = min(100, sum(item["weight"] for item in evidence))
         educational_article = article is not None and article["context"] == "educational"
-        scenario = next((rule.scenario for rule, _ in matches if rule.scenario), "G5.1" if worst_domain or found else None)
+        risky_page = any(item["source"] == "website_content" and item["weight"] > 0 for item in evidence)
+        scenario = next((rule.scenario for rule, _ in matches if rule.scenario), "G5.1" if worst_domain or found or risky_page else None)
         benign = bool(BENIGN.search(text))
         context_matches = [(rule, quote) for rule, quote in matches if rule.points == 0]
         needs_context = bool(context_matches)
@@ -215,28 +218,46 @@ class Analyzer:
         )
         confirmed = any(item["source"] == "internal_blacklist" for item in evidence)
         image_excerpts = screenshot_excerpts(screenshot_text) if image_reader == "qwen4-max" else []
-        needs_model = bool(image_excerpts) or website_context is not None or (
+        message = text if (text and not single_link_input and request.url is None and not request.qr_payload
+                           and not request.transfer_intent and document is None and not image_excerpts
+                           and self.settings.dashscope_api_key.get_secret_value().strip()) else None
+        needs_model = self.settings.content_models_enabled and (bool(message or image_excerpts) or website_context is not None or (
             not low_from_checks and not confirmed and not (found and not matches) and (score > 0 or needs_context)
-        )
+        ))
         if low_from_checks and official_link:
             add("domain_check", "Địa chỉ trang chủ HTTPS khớp danh sách tên miền chính thức.", 0)
         if explanation_options:
-            stage = {"stage": "website_ai", "message": "Qwen4-Max đang đánh giá bằng chứng từ website"}
+            stage = {"stage": "website_ai", "message": "Đang đối chiếu bằng chứng từ website"}
             if picture := public_page.get("capture_jpeg") or (article or {}).get("capture_jpeg"):
                 stage["website_capture"] = {"jpeg": picture, "host": next(iter(domains))}
             yield stage
         elif needs_model and self.settings.dashscope_api_key.get_secret_value().strip():
-            yield {"stage": "content_ai", "message": "Qwen4-Max đang đánh giá tín hiệu đã trích xuất"}
-        guidance = retrieve_guidance(matches, bool(worst_domain or found), text)
+            yield {"stage": "content_ai", "message": "Qwen4-Max đang phân tích nội dung"}
+        verified_message_domains = [
+            {"host": host, "brand": domain["official_brand"]}
+            for host, domain in domains.items() if domain.get("official_brand") and domain["score"] == 0
+            and not any(signal["signal"] == "redirect_hint" for signal in domain["signals"])
+        ][:5] if text and request.url is None else []
+        guidance = retrieve_guidance(matches, bool(worst_domain or found), text,
+                                     {item["host"] for item in verified_message_domains})
         llm = infer(matches, evidence, benign, self.settings, self.limits, guidance, website_context,
-                    explanation_options, image_excerpts=image_excerpts) if needs_model else None
+                    explanation_options, image_excerpts=image_excerpts, message=message,
+                    verified_message_domains=verified_message_domains) if needs_model else None
         model = article["model"] if article and article["model"] else "rules"
         llm_level = None
         image_flags = []
+        message_analysis = {}
         if llm:
             model, llm_level, prediction, explanation = llm
             model_score = RISK[llm_level]
-            if public_page and score <= 35:
+            if message and isinstance(explanation, dict) and explanation:
+                message_analysis = explanation
+                if (llm_level in {"medium", "high"} and not explanation["flags"]) or (
+                    llm_level == "low" and needs_context
+                ):
+                    llm_level = "uncertain"
+                model_score = RISK[llm_level]
+            elif public_page and score <= 35:
                 model_score = min(model_score, max(score, RISK["uncertain"]))
             elif website_context is not None and score == 0:
                 model_score = min(model_score, RISK["uncertain"])
@@ -250,15 +271,19 @@ class Analyzer:
                 model_score = 0
             elif score < 45:
                 model_score = min(model_score, RISK["medium"])
+            add("llm", "Qwen4-Max đã phân tích nội dung đã che thông tin." if message_analysis
+                else "Mô hình đã đánh giá các tín hiệu được trích xuất.",
+                max(0, model_score - score) if message_analysis else 0)
             score = max(score, model_score)
-            if llm_level != "low" and model_score >= 35:
+            if llm_level != "low" and model_score >= 35 and not confirmed:
                 scenario = prediction or scenario
-            add("llm", "Mô hình đã đánh giá các tín hiệu được trích xuất.", 0)
             if explanation and public_page:
                 public_page["explanation"] = explanation
         if public_page and public_page["status"] == "read":
             public_page["model"] = model if llm else None
             public_page["checked_at"] = int(time.time())
+            if explanation_options and not self.settings.content_models_enabled:
+                public_page["explanation"] = list(explanation_options.values())[:8]
         level = (
             "high" if score >= 60 else "medium" if score >= 35 else
             "low" if low_from_checks or (score <= 15 and llm_level == "low" and document is None and not needs_context
@@ -269,22 +294,41 @@ class Analyzer:
         rule_flags = [{"quote": quote, "reason": rule.finding, "tactic": rule.tactic}
                       for rule, quote in matches[:3] if rule.points > 0]
         rule_tactics = {flag["tactic"] for flag in rule_flags}
+        playbook = analyze_playbook(text, matches, domains, level, scenario)
+        content_review = playbook.get("review")
+        if message_analysis and (llm_level == "low" and level != "low" or
+                                 level in {"medium", "high"} and llm_level == "uncertain"):
+            message_analysis = {}
+        model_flags = message_analysis.get("flags", []) if level != "low" else []
+        flags = list({flag["quote"]: flag for flag in [*model_flags, *rule_flags, *image_flags]}.values())
+        model_playbook = message_analysis.get("playbook")
         output = {
             "risk_level": level, "risk_score": score, "scenario_group": scenario.split(".")[0] if scenario else None,
             "scenario_id": scenario, "summary": ("Đã đọc bài viết từ nguồn chính thức. Các đề mục tập trung vào hướng dẫn "
                                                   "phòng tránh lừa đảo." if educational_article else LABELS[level]),
-            "red_flags": (rule_flags + [flag for flag in image_flags if flag["tactic"] not in rule_tactics])[:5],
+            "red_flags": (flags if message_analysis else
+                          rule_flags + [flag for flag in image_flags if flag["tactic"] not in rule_tactics])[:5],
             "verification_questions": list(dict.fromkeys(
-                [rule.question for rule, _ in context_matches if rule.question] + QUESTIONS))[:3],
+                message_analysis.get("questions", []) + playbook["questions"]
+                + [rule.question for rule, _ in context_matches if rule.question] + QUESTIONS))[:3],
             "recommended_action": "no_action" if level == "low" else "stop_and_verify",
             "evidence": evidence, "entities": entities, "ai_disclaimer": DISCLAIMER,
-            "model": model, "prompt_version": PROMPT_VERSION,
+            "model": model, "prompt_version": PROMPT_VERSION if self.settings.content_models_enabled else "rules-v1",
             "analysis_path": "deep" if needs_model or article and article["model"] else "fast",
             "latency_ms": int((time.perf_counter() - start) * 1000),
             "degraded": (needs_model and llm is None) or bool(domains and not checked and not found),
+            "playbook": model_playbook or playbook["case"],
+            "organizations": playbook["organizations"],
         }
         if context_matches:
             output["content_context"] = [{"quote": quote, "reason": rule.finding} for rule, quote in context_matches[:3]]
+        if content_review:
+            output["summary"] = content_review["summary"]
+            output["content_review"] = {"title": content_review["title"], "actions": content_review["actions"]}
+        if message_analysis:
+            output["summary"] = output["qwen_explanation"] = message_analysis["finding"]
+            if message_analysis["actions"]:
+                output["qwen_actions"] = message_analysis["actions"]
         if document is not None:
             output["document"] = document
         if image_reader:

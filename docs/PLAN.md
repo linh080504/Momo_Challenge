@@ -370,6 +370,23 @@ Kết luận tự động dùng quy tắc có phiên bản và trả kèm nguồ
 
 ---
 
+## Cảnh báo thoại và siêu dữ liệu
+
+| Giai đoạn | Nội dung và điều kiện |
+|---|---|
+| Phiên micro và mô phỏng | Người dùng chủ động bật micro hoặc chọn mô phỏng. Whisper phiên âm các đoạn ngắn trên máy chủ PayPause. Bộ quy tắc nhận diện yêu cầu mã xác minh, thẻ quà tặng và dọa kiện để ép trả tiền. Âm báo ở ngưỡng 60/100 trong trang. Thử cả lời thoại lành tính và ca chia đôi giữa hai đoạn. |
+| Người thân | Xem trước tóm tắt, chia sẻ liên kết 24 giờ hoặc mở ứng dụng soạn SMS. Người dùng chọn người nhận và quyết định gửi. |
+| Siêu dữ liệu | Nhập thủ công thông tin SMS, header email và nhịp hội thoại. Đọc một số trường EXIF ảnh gốc. Tái sử dụng RDAP, TLS/DNS từ lượt đọc công khai, báo cáo cộng đồng và kết quả QR. Kiểm thử trường thiếu, nhãn chưa xác minh và dữ liệu nhạy cảm bị loại. |
+| Mở rộng có đối tác | Thu trực tiếp âm thanh của cuộc gọi điện thoại, xác thực metadata từ nhà mạng hoặc gửi SMS tự động cần tích hợp và quyền riêng với đối tác. Kiểm thử với bản ghi được phép sử dụng để đo độ trễ và báo nhầm trước khi thử nghiệm thật. |
+
+[Hướng dẫn sử dụng](MVP_HANDOFF.md#cuộc-gọi-và-siêu-dữ-liệu)
+
+---
+
+## Luồng phân tích nội dung với Qwen
+
+Qwen4-Max đọc phiên bản đã che thông tin của tin nhắn, kể cả khi chưa khớp quy tắc. Các nguồn đối chiếu bổ sung bằng chứng. Kết quả hiển thị lời giải thích, dẫn chứng, câu hỏi tự kiểm chứng, bước kịch bản và việc cần làm ngay. Báo cáo ẩn danh vào hàng chờ duyệt, còn mục tra cứu địa điểm lấy tên từ danh mục tổ chức. [Cách dùng và cấu hình](MVP_HANDOFF.md#phần-người-dùng)
+
 ## Prompt mẫu theo vai
 
 **PM (mở đầu ngày):** `/daily-standup 5` → "Dựa trên STATUS và PLAN, chia việc ngày mai thành task ≤ 1 ngày, mỗi task có chủ, file được sửa, tiêu chí xong."

@@ -132,9 +132,10 @@ def read_public_article(url, settings, limits):
     facts = snapshot["facts"]
     eligible = (facts["explains_fraud"] and facts["has_prevention_guidance"] and
                 not facts["form_in_article"] and not facts["external_form_or_redirect"])
-    result, status = query_qwen(settings, limits, ARTICLE_PROMPT, facts)
+    result, status = (query_qwen(settings, limits, ARTICLE_PROMPT, facts)
+                      if settings.content_models_enabled else (None, "disabled"))
     valid = isinstance(result, dict) and set(result) == {"context"} and result["context"] in ("educational", "uncertain")
-    educational = eligible and valid and result["context"] == "educational"
+    educational = eligible and (not settings.content_models_enabled or valid and result["context"] == "educational")
     findings = []
     if facts["has_prevention_guidance"]:
         findings.append("Các đề mục hướng dẫn nhận biết và phòng tránh website lừa đảo.")

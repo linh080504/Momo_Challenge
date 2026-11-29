@@ -1,10 +1,16 @@
 export const apiBase = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
 
 export type Risk = "high" | "medium" | "uncertain" | "low";
+export type MetadataRow = { label: string; value: string; status: "observed" | "signal" | "unverified"; detail?: string };
+export type CallResult = {
+  analysis_id: string; transcript: string; metadata: MetadataRow[]; threshold: number;
+  risk_level: Risk; risk_score: number; summary: string;
+  red_flags: { quote: string; reason: string }[];
+};
 export type Entity = { type: string; display: string };
 export type Region = [number, number, number, number];
 export type UrlCheck = { host: string; level: "low" | "medium" | "high"; domain_age_days: number | null;
-  domain_registered_on?: string | null; signals: string[]; official_brand?: string | null };
+  domain_registered_on?: string | null; signals: string[]; official_brand?: string | null; brand_source_url?: string };
 export type BrandVerdict = "BENIGN" | "ABSTAIN_NEEDS_REVIEW" | "IMPOSTOR";
 export type BrandAssessment = { verdict: BrandVerdict; version: string; findings: string[] };
 export type BrandAlert = { host: string; finding: string };
@@ -20,7 +26,8 @@ export type WebsiteReport = {
     { status: "match" | "clear" | "checked" | "unavailable"; scope: string }>>;
   public_page?: { status: "read" | "restricted" | "redirect" | "unsupported" | "unavailable" | "too_large" | "busy";
     model?: string | null; title?: string | null; capture_jpeg?: string | null; findings?: string[];
-    checked_at?: number; explanation?: { label: string; finding: string; kind?: "article"; support?: string; source_url?: string }[] };
+    checked_at?: number; connection?: { dns: "resolved"; tls: "verified" | "http" };
+    explanation?: { label: string; finding: string; kind?: "article"; support?: string; source_url?: string }[] };
   sources: Record<"domain" | "community" | "approved_cases" | "safe_browsing" | "rdap", "match" | "clear" | "checked" | "unavailable">;
   source_limits?: Partial<Record<"safe_browsing" | "rdap", string>>;
   article?: { publisher: string; host: string; title: string; image_webp: string | null; capture_jpeg?: string | null; findings: string[];
@@ -45,6 +52,18 @@ export type TransferReview = {
   quote?: string;
   quote_source?: "message" | "image";
 };
+export type ScamPlaybook = {
+  title: string;
+  explanation: string;
+  step: number;
+  stages: string[];
+  possible_next: string | null;
+  actions: string[];
+  step_evidence?: string;
+  next_steps?: string[];
+  action_items?: { title: string; detail: string }[];
+};
+export type Organization = { name: string; website: string };
 export type Analysis = {
   analysis_id: string;
   risk_level: Risk;
@@ -53,6 +72,9 @@ export type Analysis = {
   summary: string;
   red_flags: { quote: string; reason: string }[];
   content_context?: { quote: string; reason: string }[];
+  content_review?: { title: string; actions: string[] };
+  qwen_explanation?: string;
+  qwen_actions?: string[];
   verification_questions: string[];
   evidence: { source: string; finding: string; weight: number }[];
   entities: Entity[];
@@ -66,6 +88,8 @@ export type Analysis = {
   brand_alert?: BrandAlert;
   url_checks?: UrlCheck[];
   website_report?: WebsiteReport;
+  playbook?: ScamPlaybook | null;
+  organizations?: Organization[];
   guidance?: { id: string; text: string; source_url?: string; version?: string }[];
 };
 export type AnalysisEvent = {

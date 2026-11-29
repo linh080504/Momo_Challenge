@@ -15,11 +15,13 @@ from starlette.concurrency import run_in_threadpool
 from ..analyzer.contract import SCHEMA, AnalyzerError
 from ..analyzer.providers.llm import PROMPT_VERSION, QWEN_MODEL
 from ..analyzer.providers.ocr import image_for
+from ..analyzer.signals.call import check_call
 from ..analyzer.signals.knowledge import VERSION as KNOWLEDGE_VERSION
 from ..db.store import Login
 from ..db import brand_cases
 from ..evidence.brand_check import DEMO_HOST, candidate_domain, evaluate_brand, looks_like_momo, verified_hosts
 from ..evidence.public_page import parse_public_page
+from ..evidence.metadata import analyze_metadata
 from ..evidence.url_gateway import inspect_url
 from ..ops.alerts import alert_preview
 from ..ops.brief import brief
@@ -27,8 +29,8 @@ from ..ops.investigation import run_workspace
 from ..qr.checks import evaluate, rebuild
 from ..reports.proof import issue_result
 from ..schemas.requests import (
-    AnalyzeIn, BrandDecisionIn, BrandEvidenceIn, BrandIntakeIn, DecisionIn, LoginIn, ProofIn,
-    QrIn, QrResult, ReportIn, ReviewIn, SampleReviewIn, SplitReportIn,
+    AnalyzeIn, BrandDecisionIn, BrandEvidenceIn, BrandIntakeIn, CallCheckIn, DecisionIn, LoginIn, MetadataIn,
+    ProofIn, QrIn, QrResult, ReportIn, ReviewIn, SampleReviewIn, SplitReportIn,
 )
 from ..sharing.summaries import summary_for
 
@@ -154,7 +156,9 @@ def make_routes(settings, store, signer, limits, users, analyzer):
                     raise HTTPException(422, "Địa chỉ web không hợp lệ.") from exc
         if data.image_kind == "receipt" and data.image_base64 is None:
             raise HTTPException(422, "Hãy chọn ảnh biên lai.")
-        if data.qwen_vision and (not data.image_base64 or data.image_kind != "image" or (data.url and not data.website_preview)):
+        if settings.content_models_enabled and data.qwen_vision and (
+            not data.image_base64 or data.image_kind != "image" or (data.url and not data.website_preview)
+        ):
             raise HTTPException(422, "Hãy chọn ảnh chụp để dùng Qwen đọc ảnh.")
         if data.audio_base64 is not None and data.image_base64 is not None:
             raise HTTPException(422, "Mỗi lượt kiểm tra hỗ trợ một tệp đính kèm.")
@@ -169,6 +173,22 @@ def make_routes(settings, store, signer, limits, users, analyzer):
 
     def result_for(event, user):
         return issue_result(event, signer, signer.digest("reporter", user[0]) if user else None)
+
+    @router.post("/v1/call/check", openapi_extra=body_contract(CallCheckIn))
+    async def call_check(request: Request, user=Depends(optional_identity)):
+        limit(request, "call-check", 20)
+        body = await body_as(request, CallCheckIn)
+        event = await run_in_threadpool(check_call, body, store, signer, settings)
+        return result_for(event, user)
+
+    @router.post("/v1/metadata/check", openapi_extra=body_contract(MetadataIn))
+    async def metadata_check(request: Request):
+        limit(request, "metadata-check", 15)
+        body = await body_as(request, MetadataIn)
+        rows = await run_in_threadpool(analyze_metadata, body)
+        if not rows:
+            raise HTTPException(422, "Hãy cung cấp thông tin để đối chiếu.")
+        return {"rows": rows}
 
     @router.post("/v1/analyze", openapi_extra=body_contract(AnalyzeIn), responses={
         200: {"content": {"application/json": {"schema": SCHEMA}}}
@@ -202,6 +222,17 @@ def make_routes(settings, store, signer, limits, users, analyzer):
         limit(request, "report", settings.reports_per_minute, user[0])
         claim = proof(data.analysis_id, user)
         campaign_id = store.report(claim, signer.digest("reporter", user[0]))
+        if campaign_id is None:
+            raise HTTPException(409, "Kết quả này đã được báo cáo.")
+        return {"campaign_id": campaign_id}
+
+    @router.post("/v1/reports/anonymous", status_code=201)
+    def anonymous_report(data: ReportIn, request: Request, user=Depends(optional_identity)):
+        limit(request, "anonymous-report", min(5, settings.reports_per_minute))
+        claim = proof(data.analysis_id, user)
+        if claim["risk"] not in ("medium", "high") or not claim["signals"]:
+            raise HTTPException(422, "Kết quả cần có dấu hiệu cụ thể để gửi báo cáo ẩn danh.")
+        campaign_id = store.report(claim, signer.digest("anonymous-report", claim["id"]))
         if campaign_id is None:
             raise HTTPException(409, "Kết quả này đã được báo cáo.")
         return {"campaign_id": campaign_id}
@@ -278,9 +309,9 @@ def make_routes(settings, store, signer, limits, users, analyzer):
     def system_status(_user=Depends(operator)):
         return {
             "app_version": settings.app_version,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": PROMPT_VERSION if settings.content_models_enabled else "rules-v1",
             "knowledge_version": KNOWLEDGE_VERSION,
-            "qwen_model": QWEN_MODEL if settings.dashscope_api_key.get_secret_value().strip() else None,
+            "qwen_model": QWEN_MODEL if settings.content_models_enabled and settings.dashscope_api_key.get_secret_value().strip() else None,
             "safe_browsing_configured": bool(settings.safe_browsing_key),
             "reputation_configured": {
                 "virustotal": bool(settings.virustotal_api_key.get_secret_value().strip()),

@@ -3,12 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useRef, useState } from "react";
-import { Globe2, House, LayoutGrid, Menu, ScanLine, UserRound, X } from "lucide-react";
+import { Globe2, House, LayoutGrid, Menu, PhoneCall, ScanLine, UserRound, X } from "lucide-react";
 import { BrandMascot, projectName } from "@/components/brand";
 
 const links = [
   { href: "/", label: "Trang chủ", icon: House },
   { href: "/website", label: "Website", icon: Globe2 },
+  { href: "/cuoc-goi", label: "Cuộc gọi", icon: PhoneCall },
   { href: "/qr", label: "VietQR", icon: ScanLine },
   { href: "/ops", label: "Vận hành", icon: LayoutGrid },
   { href: "/login", label: "Tài khoản", icon: UserRound },

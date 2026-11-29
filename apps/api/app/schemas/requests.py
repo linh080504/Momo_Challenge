@@ -31,6 +31,28 @@ class ProofIn(BaseModel):
     analysis_id: str = Field(max_length=18000)
 
 
+class CallCheckIn(BaseModel):
+    text: str = Field(default="", max_length=4000)
+    context: str = Field(default="", max_length=4000)
+    audio_base64: str | None = None
+    caller: str = Field(default="", max_length=24)
+    calls_last_hour: int | None = Field(default=None, ge=1, le=100)
+    elapsed_seconds: int | None = Field(default=None, ge=0, le=3600)
+
+
+class MetadataIn(BaseModel):
+    kind: Literal["sms", "email", "image", "chat"]
+    sender: str = Field(default="", max_length=254)
+    claimed_domain: str = Field(default="", max_length=255)
+    url: str = Field(default="", max_length=2000)
+    sent_at: str = Field(default="", max_length=40)
+    headers: str = Field(default="", max_length=14000)
+    messages_5min: int | None = Field(default=None, ge=1, le=500)
+    shortest_reply_seconds: int | None = Field(default=None, ge=0, le=3600)
+    image_base64: str | None = None
+    image_mime: Literal["image/png", "image/jpeg"] | None = None
+
+
 class ReportIn(ProofIn):
     consent: Literal[True]
 

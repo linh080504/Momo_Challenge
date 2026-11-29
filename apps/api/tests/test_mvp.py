@@ -29,7 +29,7 @@ def configured(tmp_path):
         app_secret="automated-test-secret-value-over-32-chars",
         demo_user_email="user@example.invalid", demo_user_password=DEMO_PASSWORD,
         demo_ops_email="ops@example.invalid", demo_ops_password=DEMO_PASSWORD,
-        dashscope_api_key="", safe_browsing_key="",
+        dashscope_api_key="", safe_browsing_key="", content_models_enabled=True,
         fraud_url_model_path="", rdap_lookups_per_hour=0, whisper_command="", whisper_model_path="",
     )
 
@@ -94,7 +94,7 @@ def test_loan_approval_routes_to_qwen_as_context_without_raising_risk(configured
         return '{"risk_level":"high","scenario_id":"G5.4"}'
 
     monkeypatch.setattr(llm, "_qwen_output", reply)
-    message = "Yêu cầu vay 6.000.000 VND được phê duyệt sơ bộ. Hồ sơ private-message-marker."
+    message = "Yêu cầu vay 6.000.000 VND được phê duyệt sơ bộ. Hồ sơ private-message-marker@example.invalid."
     with TestClient(create_app(configured)) as client:
         result = analyze(client, message)
 
@@ -561,6 +561,89 @@ def test_brand_verdict_requires_context_instead_of_isolated_signals(client, host
     assert "brand_alert" not in result
 
 
+@pytest.mark.parametrize("line", [
+    "Đọc giúp em mã xác minh vừa hiện trên điện thoại.",
+    "Bạn cần thanh toán bằng thẻ quà tặng. Hãy chuyển ngay hôm nay.",
+    "Nếu bạn không chuyển ngay thì hồ sơ sẽ bị khởi kiện.",
+])
+def test_live_call_alert_threshold_and_private_share(client, line):
+    url = "example.org/check?session=secret-call-value"
+    response = client.post("/v1/call/check", json={
+        "text": line + " Xem " + url, "caller": "0912345678", "calls_last_hour": 6, "elapsed_seconds": 12,
+    })
+    assert response.status_code == 200
+    result = response.json()
+    assert result["risk_score"] >= result["threshold"] == 60
+    assert result["red_flags"] and result["risk_level"] == "high"
+    assert "secret-call-value" not in response.text and "0912345678" not in response.text
+    assert result["metadata"][0]["value"] == "••••5678"
+    share = client.post("/v1/shares", json={"analysis_id": result["analysis_id"]})
+    shared = client.get("/v1/shares/" + share.json()["token"]).json()
+    assert shared["risk"] == "high"
+    assert set(shared) == {"risk", "summary", "disclaimer"}
+
+
+def test_call_audio_and_metadata_do_not_alert_for_ordinary_activity(client, monkeypatch):
+    from app.analyzer.signals import call
+
+    calls = []
+    monkeypatch.setattr(call, "read_speech", lambda audio, _settings: calls.append(audio) or "Mua thẻ quà tặng để tặng sinh nhật.")
+    response = client.post("/v1/call/check", json={"audio_base64": "fake-audio", "calls_last_hour": 15})
+    assert response.status_code == 200 and response.json()["risk_score"] == 0
+    assert calls == ["fake-audio"]
+    assert client.post("/v1/call/check", json={"text": "Chào bạn", "caller": "abc"}).status_code == 422
+    assert client.post("/v1/call/check", json={"text": "Đừng cung cấp mã xác minh cho người đang gọi."}).json()["risk_score"] == 0
+    boundary = client.post("/v1/call/check", json={"context": "Bạn đọc giúp em mã", "text": "xác minh nhé."}).json()
+    assert boundary["risk_score"] == 60
+
+
+def test_call_number_matches_only_after_analyst_approval(client):
+    user = login(client, "user")
+    operator = login(client, "ops")
+    number = "0912345678"
+    issue = analyze(client, TEXT + " Số liên hệ " + number, headers=user)
+    campaign = report(client, user, issue)
+    body = {"text": "Chào bạn.", "caller": "+84 912 345 678"}
+    assert client.post("/v1/call/check", json=body).json()["risk_score"] == 0
+    path = "/v1/ops/campaigns/" + campaign
+    revision = client.get(path, headers=operator).json()["revision"]
+    assert client.post(path + "/decision", headers=operator, json={"revision": revision, "decision": "approve"}).status_code == 200
+    found = client.post("/v1/call/check", json=body)
+    assert found.json()["risk_score"] == 60 and found.json()["metadata"][0]["status"] == "signal"
+    assert number not in found.text
+
+
+def test_metadata_checks_preserve_source_limits(client):
+    sms = client.post("/v1/metadata/check", json={
+        "kind": "sms", "sender": "0912345678", "sent_at": "2026-11-29T12:30",
+        "claimed_domain": "momo.vn", "url": "https://example.com/otp?secret=private-metadata",
+    })
+    assert sms.status_code == 200
+    assert "0912345678" not in sms.text and "private-metadata" not in sms.text
+    assert sms.json()["rows"][-1]["status"] == "signal"
+    mail = client.post("/v1/metadata/check", json={"kind": "email", "headers":
+        "From: Name <private@example.org>\nReply-To: hidden@example.com\n"
+        "Authentication-Results: mx; spf=pass; dkim=fail; dmarc=none\n\nPrivate mail body"})
+    assert mail.status_code == 200
+    assert [row["value"] for row in mail.json()["rows"][-3:]] == ["pass", "fail", "none"]
+    assert all(row["status"] == "unverified" for row in mail.json()["rows"][-3:])
+    assert "private@" not in mail.text and "Private mail body" not in mail.text
+    image = Image.new("RGB", (50, 40), "white")
+    exif = image.getexif()
+    exif[305] = "Adobe Photoshop"
+    exif[306] = "2026:11:29 12:30:00"
+    exif[315] = "Private Author"
+    encoded = io.BytesIO()
+    image.save(encoded, "JPEG", exif=exif)
+    photo = client.post("/v1/metadata/check", json={"kind": "image", "image_mime": "image/jpeg",
+                        "image_base64": base64.b64encode(encoded.getvalue()).decode("ascii")})
+    assert photo.status_code == 200
+    assert "Adobe Photoshop" in photo.text and "Private Author" not in photo.text
+    assert client.post("/v1/metadata/check", json={"kind": "chat"}).status_code == 422
+    chat = client.post("/v1/metadata/check", json={"kind": "chat", "messages_5min": 30, "shortest_reply_seconds": 2})
+    assert all(row["status"] == "observed" for row in chat.json()["rows"])
+
+
 def test_qwen_fallback_and_domain_lookup_never_send_input(configured, monkeypatch):
     configured.dashscope_api_key = SecretStr("fake-qwen-key")
     configured.safe_browsing_key = "fake"
@@ -699,6 +782,264 @@ def test_website_report_distinguishes_official_domain_from_page_review(client):
         "safe_browsing": "Chưa cấu hình", "rdap": "Ngoài phạm vi hỗ trợ",
     }
     assert inspect_url("https://www.kaspersky.com.vn.example/")["official_brand"] is None
+
+
+def test_subscriber_notice_distinguishes_brand_from_sender(client):
+    message = ("Xác thực NGAY để không bị TẠM NGỪNG dịch vụ data! "
+               "Truy cập https://viettel.vn/xacthucTB (app My Viettel) hoặc truy cập VNeID.")
+    result = analyze(client, message)
+    assert result["risk_level"] == "uncertain"
+    assert result["url_checks"][0]["official_brand"] == "Viettel"
+    assert any("nhà mạng" in item["reason"] for item in result["content_context"])
+    assert any("ứng dụng chính thức của nhà mạng" in question for question in result["verification_questions"])
+    assert "public_page" not in result["website_report"]
+    assert inspect_url("https://viettel.vn.example/")["official_brand"] is None
+
+
+def test_mistaken_transfer_with_off_channel_contact_and_legal_pressure(client):
+    message = ("Hệ thống ghi nhận bạn nhận nhầm 1 khoản tiền. Liên hệ [NUMBER] (Zalo) "
+               "để được hướng dẫn hoàn trả, tránh liên đới pháp lý.")
+    result = analyze(client, message)
+    assert result["risk_level"] == "medium" and result["risk_score"] == 50
+    assert result["scenario_id"] == "G4.1"
+    assert {flag["quote"] for flag in result["red_flags"]} == {"Liên hệ [NUMBER] (Zalo)", "liên đới pháp lý"}
+    assert any("tra soát" in question for question in result["verification_questions"])
+    assert result["guidance"][0]["id"] == "paypause-taxonomy-mistaken-transfer"
+
+
+def test_mistaken_transfer_alone_does_not_infer_fraud(client):
+    result = analyze(client, "Tôi chuyển nhầm một khoản tiền. Tôi đã liên hệ ngân hàng để tra soát.")
+    assert result["risk_score"] == 0 and result["red_flags"] == []
+    assert result["content_context"][0]["quote"] == "chuyển nhầm một khoản tiền"
+
+
+@pytest.mark.parametrize("caller", ["[NUMBER]", "1900 000 000"])
+def test_card_notice_explains_callback_without_confirming_transaction(client, caller):
+    message = ("VPBank thông báo: thẻ của quý khách vừa phát sinh giao dịch [MONEY] lúc [TIME]. "
+               f"Nếu không phải quý khách, gọi ngay {caller} để khóa thẻ.")
+    result = analyze(client, message)
+    assert result["risk_level"] == "uncertain" and result["risk_score"] == 0
+    assert result["red_flags"] == []
+    assert [finding["quote"] for finding in result["content_context"]] == [
+        "thẻ của quý khách vừa phát sinh giao dịch", "gọi ngay",
+    ]
+    assert any("ứng dụng ngân hàng" in question for question in result["verification_questions"])
+    assert "website chính thức" in result["content_context"][1]["reason"]
+    assert analyze(client, message + " Vui lòng cung cấp mã OTP.")["risk_level"] == "high"
+
+
+@pytest.mark.parametrize("shortcode,masked", [("8x28", True), ("8128", False)])
+def test_promotion_sms_explains_offer_and_shortcode_without_claiming_fraud(client, shortcode, masked):
+    command = f"Soạn DK gửi {shortcode}"
+    message = f"FPT Shop SALE lớn: giảm tới 50% toàn bộ sản phẩm, freeship toàn quốc. {command} để nhận mã giảm giá."
+    result = analyze(client, message)
+    assert result["risk_level"] == "uncertain" and result["risk_score"] == 0
+    assert result["red_flags"] == [] and result["playbook"] is None
+    assert ("Đầu số chưa đầy đủ" in result["summary"]) == masked
+    assert result["content_review"]["title"] == "Khuyến mãi yêu cầu gửi SMS"
+    assert [item["quote"] for item in result["content_context"]] == ["giảm tới 50%", command]
+    assert any("cước" in action for action in result["content_review"]["actions"])
+    assert any("tính phí định kỳ" in question for question in result["verification_questions"])
+    assert {"name": "FPT Shop", "website": "https://fptshop.com.vn"} in result["organizations"]
+    suspicious = analyze(client, message + " Vui lòng cung cấp mã OTP.")
+    assert suspicious["risk_level"] == "high" and "content_review" not in suspicious
+    assert "content_review" not in analyze(client, "FPT Shop giảm giá 50% cuối tuần.")
+
+
+def test_qwen_explains_promotion_from_redacted_message(configured, monkeypatch):
+    from app.analyzer.providers import llm
+
+    configured.dashscope_api_key = SecretStr("for-tests")
+    explanation = "Tin nhắn mời nhận ưu đãi qua SMS. Hãy đối chiếu đầu số đầy đủ và cước trong thể lệ chính thức."
+
+    def reply(instructions, payload, *_):
+        facts = json.loads(payload)
+        assert "message_analysis" in instructions and "FPT Shop" in facts["message"]
+        assert len(facts["signals"]) == 2
+        assert "8x28" not in payload and "50%" not in payload
+        return json.dumps({"risk_level": "uncertain", "scenario_id": None,
+                           "message_analysis": {"text": explanation}})
+
+    monkeypatch.setattr(llm, "_qwen_output", reply)
+    with TestClient(create_app(configured)) as client:
+        result = analyze(client, "FPT Shop giảm tới 50%. Soạn DK gửi 8x28 để nhận mã giảm giá.")
+    assert result["model"] == "qwen4-max" and not result["degraded"]
+    assert (result["risk_level"], result["risk_score"]) == ("uncertain", 30)
+    assert result["content_review"]
+    assert result["summary"] == result["qwen_explanation"] == explanation
+
+
+def test_qwen_receives_official_sms_domain_without_url_path(configured, monkeypatch):
+    from app.analyzer.providers import llm
+
+    configured.dashscope_api_key = SecretStr("for-tests")
+
+    def reply(_instructions, payload, *_):
+        facts = json.loads(payload)
+        assert facts["verified_message_domains"] == [{"host": "viettel.vn", "brand": "Viettel"}]
+        assert "private-path" not in payload and "private-query" not in payload
+        return json.dumps({"risk_level": "uncertain", "scenario_id": None, "message_analysis": {
+            "text": "Tên miền khớp danh mục Viettel. Cần kiểm tra chương trình và số gọi qua ứng dụng chính thức.",
+        }})
+
+    monkeypatch.setattr(llm, "_qwen_output", reply)
+    with TestClient(create_app(configured)) as client:
+        result = analyze(client, "Viettel ưu đãi nạp thẻ tại https://viettel.vn/private-path?ref=private-query")
+    assert result["risk_level"] == "uncertain" and result["risk_score"] == 30
+    assert "khớp danh mục Viettel" in result["qwen_explanation"]
+
+
+def test_dao_vang_message_uses_published_host_and_historical_program(configured, monkeypatch):
+    from app.analyzer.providers import llm
+
+    configured.dashscope_api_key = SecretStr("for-tests")
+    source = "https://viettelmoney.vn/daovang2023/"
+    campaign = "https://km.vtmoney.vn/314y/daovang"
+    assert inspect_url("https://other.vtmoney.vn/")["official_brand"] is None
+    assert inspect_url("https://km.vtmoney.vn.example.com/")["official_brand"] is None
+    assert inspect_url("https://km.vtmoney.vn/")["official_homepage"] is False
+
+    def reply(_instructions, payload, *_):
+        facts = json.loads(payload)
+        assert facts["verified_message_domains"] == [{"host": "km.vtmoney.vn", "brand": "Viettel Money"}]
+        assert "/314y/" not in payload and "[NUMBER]" not in facts["message"]
+        reference = facts["reference_guidance"][0]
+        assert reference["source_url"] == source and "đã kết thúc" in reference["text"]
+        return json.dumps({"risk_level": "low", "scenario_id": None, "message_analysis": {
+            "text": "Viettel Money từng công bố Đảo Vàng năm 2023 và chương trình đã kết thúc. Hãy kiểm tra ưu đãi hiện tại trong ứng dụng.",
+            "actions": ["Mở Viettel Money và kiểm tra mục Ưu đãi."],
+        }})
+
+    monkeypatch.setattr(llm, "_qwen_output", reply)
+    with TestClient(create_app(configured)) as client:
+        result = analyze(client, f"Coc coc, nguoi gui voi SDT [NUMBER] moi tham gia chuong trinh Dao Vang. Truy cap {campaign} de tham gia.")
+    assert result["model"] == "qwen4-max" and result["risk_level"] == "low"
+    assert result["url_checks"][0]["brand_source_url"] == source
+    assert result["organizations"] == [{"name": "Viettel Money", "website": "https://viettelmoney.vn"}]
+    assert result["qwen_actions"] and not result["red_flags"]
+    assert "2023" in result["qwen_explanation"]
+
+
+@pytest.mark.parametrize("risk,quote,expected,score", [
+    ("low", None, "low", 15), ("uncertain", None, "uncertain", 30),
+    ("high", "hạch toán bảo chứng", "high", 80), ("high", "bịa đặt một đoạn", "uncertain", 30),
+])
+def test_qwen_evaluates_novel_messages_without_local_pattern(configured, monkeypatch, risk, quote, expected, score):
+    from app.analyzer.providers import llm
+
+    configured.dashscope_api_key = SecretStr("for-tests")
+
+    def reply(_instructions, payload, *_):
+        facts = json.loads(payload)
+        assert not facts["signals"]
+        assert "hạch toán bảo chứng" in facts["message"]
+        assert all(item not in payload for item in ("private@example.invalid", "7744", "66778899", "secret-demo"))
+        return json.dumps({"risk_level": risk, "scenario_id": None, "message_analysis": {
+            "text": "Tin nhắn đề cập đến một khoản bảo chứng. Hãy hỏi rõ khoản này dùng vào việc gì.",
+            "flags": [{"quote": quote, "reason": "Đề nghị giao tiền dưới tên gọi bảo chứng.", "tactic": "other"}] if quote else [],
+            "questions": ["Đơn vị nào chịu trách nhiệm về khoản bảo chứng?"],
+            "actions": ["Kiểm tra thông tin qua một kênh độc lập."],
+            "case": {"title": "Yêu cầu bảo chứng", "stages": ["Tiếp cận người nhận", "Yêu cầu giao tiền", "Thúc giục nộp thêm"],
+                     "step": 2, "next_steps": ["Có thể tiếp tục nhắc đến khoản bổ sung."]},
+        }})
+
+    monkeypatch.setattr(llm, "_qwen_output", reply)
+    with TestClient(create_app(configured)) as client:
+        result = analyze(client, "Mời hạch toán bảo chứng. private@example.invalid, OTP 7744, tham chiếu 66778899, mật khẩu: secret-demo")
+    assert (result["model"], result["risk_level"], result["risk_score"]) == ("qwen4-max", expected, score)
+    assert result["verification_questions"][0] == "Đơn vị nào chịu trách nhiệm về khoản bảo chứng?"
+    if expected == "high":
+        assert result["playbook"]["step"] == 2 and result["qwen_actions"]
+        assert result["red_flags"][0]["quote"] == quote
+    else:
+        assert not result["red_flags"] and result["playbook"] is None
+
+
+def test_rules_only_playbook_and_official_organization(configured, monkeypatch):
+    from app.analyzer.agents import analyze as agent
+
+    configured.content_models_enabled = False
+    configured.dashscope_api_key = SecretStr("unused-test-key")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Rules-only analysis must not call Qwen")
+
+    monkeypatch.setattr(agent, "infer", unexpected)
+    monkeypatch.setattr(agent, "read_screenshot", unexpected)
+    monkeypatch.setattr(agent, "read_image", lambda *_: (
+        "VPBank thông báo: thẻ của quý khách vừa phát sinh giao dịch [MONEY] lúc [TIME]. "
+        "Nếu không phải quý khách, gọi ngay [NUMBER] để khóa thẻ."
+    ))
+    with TestClient(create_app(configured)) as client:
+        response = client.post("/v1/analyze", json={
+            **image_body(Image.new("RGB", (256, 128), "white")), "qwen_vision": True,
+        })
+        assert response.status_code == 200, response.text
+        card = response.json()
+        VALIDATOR.validate(card)
+        assert card["model"] == "rules" and card["prompt_version"] == "rules-v1"
+        assert card["image_reader"] == "local_ocr" and card["risk_level"] == "uncertain"
+        assert card["playbook"]["step"] == 2 and card["playbook"]["possible_next"]
+        assert len(card["playbook"]["actions"]) == 2
+        assert card["organizations"] == [{"name": "VPBank", "website": "https://vpbank.com.vn"}]
+        assert analyze(client)["playbook"]["step"] == 3
+        assert analyze(client, "Tôi chuyển nhầm một khoản tiền.")["playbook"]["step"] == 1
+
+
+def test_order_task_scam_explains_each_quote_and_uses_observed_stage(configured):
+    configured.content_models_enabled = False
+    intro = "Tuyển cộng tác viên xử lý đơn hàng Shopee/Lazada hưởng hoa hồng 20-30%/ngày."
+    advance = "Chỉ cần thao tác bấm thích sản phẩm và chuyển khoản ứng vốn từ 200k."
+    payout = "Rút tiền gốc và lãi sau 5 phút."
+    with TestClient(create_app(configured)) as client:
+        early = analyze(client, intro)
+        assert early["playbook"]["step"] == 1 and early["risk_level"] == "uncertain"
+        result = analyze(client, f"{intro} {advance} {payout}")
+        playbook = result["playbook"]
+        assert result["risk_level"] == "high" and result["risk_score"] == 90
+        assert result["model"] == "rules" and result["scenario_id"] == "G3.1"
+        assert playbook["step"] == 3 and len(playbook["stages"]) == 5
+        assert playbook["step_evidence"] == "chuyển khoản ứng vốn từ 200k"
+        assert len(playbook["next_steps"]) == len(playbook["action_items"]) == 3
+        assert len(result["verification_questions"]) == 3
+        assert {flag["quote"] for flag in result["red_flags"]} == {
+            "hoa hồng 20-30%/ngày", "chuyển khoản ứng vốn từ 200k", payout.rstrip("."),
+        }
+        assert result["guidance"][0]["id"] == "paypause-taxonomy-order-task"
+        assert analyze(client, intro + " Bạn cần thanh toán đơn hàng lớn hơn.")["playbook"]["step"] == 4
+        assert analyze(client, intro + " Bạn phải đóng thêm phí để rút tiền.")["playbook"]["step"] == 5
+        otp = analyze(client, intro + " Gửi mã OTP để nhận việc.")
+        assert otp["playbook"]["title"] == "Yêu cầu mã xác thực hoặc thông tin đăng nhập"
+        legit = analyze(client, "Tuyển cộng tác viên xử lý đơn hàng. Không cần ứng tiền.")
+        assert legit["risk_score"] == 0 and not legit["red_flags"]
+        assert len(legit["playbook"]["stages"]) == 3
+
+
+def test_anonymous_report_requires_evidence_and_stays_pending(client, configured):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from app.db.store import Campaign, Report
+
+    def submit(result, consent=True):
+        return client.post("/v1/reports/anonymous", json={
+            "analysis_id": result["analysis_id"], "consent": consent,
+        })
+
+    result = analyze(client)
+    assert submit(result, False).status_code == 422
+    assert submit(analyze(client, "Tôi chuyển nhầm một khoản tiền.")).status_code == 422
+    response = submit(result)
+    assert response.status_code == 201, response.text
+    repeat = submit(result)
+    assert repeat.status_code == 201 and repeat.json() == response.json()
+    with Session(create_engine(configured.database_url)) as db:
+        saved, = db.scalars(select(Report)).all()
+        campaign = db.get(Campaign, response.json()["campaign_id"])
+        assert campaign.state == "pending"
+        assert len(saved.reporter) == 64
+        assert ACCOUNT not in json.dumps(saved.snapshot)
+        assert result["analysis_id"] not in json.dumps(saved.snapshot)
 
 
 def test_website_image_calls_qwen_with_extracted_context_only(configured, monkeypatch):

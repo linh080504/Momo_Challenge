@@ -25,6 +25,19 @@ foreach ($paypauseSplit in @('train', 'test')) {
 
 Chỉ dùng `vsms_train.jsonl` khi chỉnh luật. Chạy `vsms_test.jsonl` với cấu hình đã cố định. Chỉ số của bộ SMS nhị phân gộp spam và lừa đảo thành lớp dương. Nghiệm thu Product Brief còn có tập riêng cho nhiều kênh và nhãn thủ đoạn.
 
+### Benchmark Qwen4-Max trên 300 SMS
+
+`benchmark_qwen_sms.py` lấy toàn bộ 112 mẫu rác/lừa đảo và 188 mẫu hợp lệ ngẫu nhiên trong tập test đã lọc khi dùng `--count 300 --seed 42`. Hai chế độ chạy cùng mẫu qua API PayPause với SQLite tạm. Chế độ Qwen dùng khóa trong `.env`, tắt Safe Browsing và RDAP để cố định các nguồn đối chiếu trên hai lượt. Luồng Qwen dùng phần văn bản đã che theo cơ chế của ứng dụng. Báo cáo chỉ lưu ID, nhãn, mức rủi ro, trạng thái mô hình và độ trễ.
+
+```powershell
+.\.venv\Scripts\python.exe eval/tools/benchmark_qwen_sms.py eval/generated/vsms/clean/vsms_test.jsonl eval/generated/vsms-qwen300 --count 300 --seed 42 --workers 10
+.\.venv\Scripts\python.exe eval/tools/benchmark_qwen_sms.py eval/generated/vsms/clean/vsms_test.jsonl eval/generated/vsms-qwen300 --count 300 --seed 42 --workers 4 --mode rules
+```
+
+Các chỉ số báo riêng cho ngưỡng **Đáng ngờ/Nguy cơ cao** và ngưỡng **Cần xác minh trở lên**. Đối chiếu thêm số lượt Qwen thực sự trả kết quả trước khi so sánh chất lượng giữa hai chế độ.
+
+[Kết quả lượt đo 300 SMS](reports/vsms-qwen300.md)
+
 ### Ứng viên SMS chạy CPU
 
 Ứng viên dùng TF-IDF ký tự và hồi quy logistic. Script tách dev từ tập train, kiểm tra trùng với holdout, chọn ngưỡng trên dev và đo lại trên holdout. Artifact có cờ `benchmark_only`. Môi trường benchmark đã dùng Linux Python 3.12 với scikit-learn 1.9.1. [Tài liệu TF-IDF](https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html) · [Tài liệu logistic](https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.LogisticRegression.html)

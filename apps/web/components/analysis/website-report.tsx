@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { type Analysis, type WebsiteReport } from "@/lib/api";
 import { WebsiteSnapshot } from "./website-snapshot";
 import { brandLabels } from "./brand-notice";
+import { MetadataRows } from "./metadata-rows";
 
 export type WebsiteRefresh = {
   busy: boolean;
@@ -73,7 +74,7 @@ export function WebsiteReportPanel({ result, image, banner, refresh }: {
       </details>}
       {notes.length ? <div className="website-explanation">
         {articleNotes.length > 0 && <section aria-labelledby="website-article-title">
-          <h4 id="website-article-title">AI phân tích nội dung trang</h4>
+          <h4 id="website-article-title">Phân tích nội dung trang</h4>
           {page?.title && <p className="muted">{page.title}</p>}
           <ul>{articleNotes.map(reason => <li key={reason.label}>
             <p>{reason.finding}</p>
@@ -95,13 +96,11 @@ export function WebsiteReportPanel({ result, image, banner, refresh }: {
             target="_blank" rel="noopener noreferrer">Xem nguồn đối chiếu</a>}
         </li>)}</ul>
         </section>}
-      </div> : page?.status === "read" && <p className="muted">{page.model
-        ? "Qwen4-Max đã đánh giá mức rủi ro. Chi tiết bằng chứng nằm bên dưới."
-        : "Qwen4-Max chưa trả kết quả. Phần dưới hiển thị các dấu hiệu đã tìm thấy và nguồn đối chiếu."}</p>}
+      </div> : page?.status === "read" && <p className="muted">Đã đọc nội dung công khai của trang. Xem các dấu hiệu và nguồn đối chiếu bên dưới.</p>}
       {article && !articleNotes.length && <article className="website-capture">
       <div className="website-article-content">
         <h4>{article.title}</h4>
-        {article.context === "educational" && <p className="website-article-context">Qwen4-Max nhận diện nội dung hướng dẫn phòng tránh lừa đảo.</p>}
+        {article.context === "educational" && <p className="website-article-context">Các đề mục của bài viết tập trung vào hướng dẫn phòng tránh lừa đảo.</p>}
         {article.findings.length > 0 && <ul className="question-list">{article.findings.map(finding => <li key={finding}>{finding}</li>)}</ul>}
       </div>
     </article>}
@@ -167,6 +166,18 @@ export function WebsiteReportPanel({ result, image, banner, refresh }: {
     </section>
     <div className="website-report-block">
       <h3><ListChecks size={19} aria-hidden="true" /> Báo cáo theo nguồn</h3>
+      <details className="details">
+        <summary>Siêu dữ liệu website</summary>
+        <MetadataRows rows={[
+          { label: "Tuổi tên miền", value: domains[0].domain_age_days == null ? "Chưa có dữ liệu RDAP" : `${domains[0].domain_age_days} ngày`,
+            status: domains[0].domain_age_days == null ? "unverified" : domains[0].domain_age_days < 30 ? "signal" : "observed" },
+          { label: "Đối chiếu thương hiệu", value: domains[0].official_brand || "Chưa xác nhận là tên miền chính thức",
+            status: domains[0].official_brand ? "observed" : "unverified" },
+          { label: "DNS", value: page?.connection ? "Đã phân giải khi đọc trang" : "Chưa có dữ liệu", status: page?.connection ? "observed" : "unverified" },
+          { label: "TLS", value: page?.connection?.tls === "verified" ? "Kết nối HTTPS đã được xác thực" : page?.connection?.tls === "http" ? "Kết nối HTTP" : "Chưa kiểm tra",
+            status: page?.connection ? "observed" : "unverified", detail: "TLS xác thực kết nối tới tên miền. Nội dung trang cần được đánh giá riêng." },
+        ]} />
+      </details>
       {result.analysis_path === "deep" && <p className="notice">
         {page?.model ? "Qwen4-Max đã phân tích nội dung trang và các dấu hiệu thu được." :
           report.article?.model ? "Qwen4-Max đã đánh giá ngữ cảnh dựa trên các đề mục của bài viết." :
